@@ -1,0 +1,67 @@
+---
+- name: Configure WordPress on AWS EC2 instances
+  hosts: tag_Project_wordpress_ha
+  become: yes
+  gather_facts: yes
+  vars:
+    ansible_ssh_common_args: '-o StrictHostKeyChecking=no'
+  
+  pre_tasks:
+    - name: Wait for instances to be ready
+      wait_for_connection:
+        timeout: 300
+        delay: 10
+
+    - name: Update package cache
+      yum:
+        update_cache: yes
+      when: ansible_os_family == "RedHat"
+
+  roles:
+    - common
+    - secrets
+    - nginx
+    - php
+    - wordpress
+    - monitoring
+
+  post_tasks:
+    - name: Ensure all services are running
+      service:
+        name: "{{ item }}"
+        state: started
+        enabled: yes
+      loop:
+        - nginx
+        - php-fpm
+        - amazon-cloudwatch-agent
+
+    - name: Verify WordPress installation
+      uri:
+        url: "http://{{ ansible_default_ipv4.address }}/wp-admin/install.php"
+        method: GET
+        status_code: [200, 302]
+      register: wp_check
+      retries: 5
+      delay: 10
+
+    - name: Display WordPress status
+      debug:
+        msg: "WordPress is accessible on http://{{ ansible_default_ipv4.address }}"
+      when: wp_check is succeeded
+
+  handlers:
+    - name: restart nginx
+      service:
+        name: nginx
+        state: restarted
+
+    - name: restart php-fpm
+      service:
+        name: php-fpm
+        state: restarted
+
+    - name: restart cloudwatch-agent
+      service:
+        name: amazon-cloudwatch-agent
+        state: restarted

@@ -1,0 +1,161 @@
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    
+    server_name _;
+    root /var/www/html;
+    index index.php index.html index.htm;
+
+    # Security headers (inherited from main config but can be overridden)
+    add_header X-Frame-Options "SAMEORIGIN" always;
+    add_header X-XSS-Protection "1; mode=block" always;
+    add_header X-Content-Type-Options "nosniff" always;
+
+    # WordPress specific configurations
+    location / {
+        try_files $uri $uri/ /index.php?$args;
+    }
+
+    # Handle PHP files
+    location ~ \.php$ {
+        try_files $uri =404;
+        fastcgi_split_path_info ^(.+\.php)(/.+)$;
+        fastcgi_pass unix:/var/run/php-fpm/www.sock;
+        fastcgi_index index.php;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        include fastcgi_params;
+        
+        # FastCGI cache settings
+        fastcgi_cache_bypass $skip_cache;
+        fastcgi_no_cache $skip_cache;
+        fastcgi_cache_valid 200 60m;
+        fastcgi_cache_use_stale error timeout invalid_header http_500;
+        fastcgi_cache_min_uses 1;
+        fastcgi_cache_lock on;
+        
+        # Security
+        fastcgi_param HTTP_PROXY "";
+        fastcgi_intercept_errors on;
+    }
+
+    # WordPress login rate limiting
+    location ~ ^/(wp-login\.php|wp-admin/.*\.php)$ {
+        limit_req zone=login burst=5 nodelay;
+        try_files $uri =404;
+        fastcgi_split_path_info ^(.+\.php)(/.+)$;
+        fastcgi_pass unix:/var/run/php-fpm/www.sock;
+        fastcgi_index index.php;
+        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+        include fastcgi_params;
+    }
+
+    # WordPress API rate limiting
+    location ~ ^/wp-json/ {
+        limit_req zone=api burst=10 nodelay;
+        try_files $uri $uri/ /index.php?$args;
+    }
+
+    # Deny access to sensitive files
+    location ~ /\.ht {
+        deny all;
+    }
+
+    location ~ /\.git {
+        deny all;
+    }
+
+    location ~ /readme\.html {
+        deny all;
+    }
+
+    location ~ /readme\.txt {
+        deny all;
+    }
+
+    location ~ /wp-config\.php {
+        deny all;
+    }
+
+    location ~ ^/wp-content/uploads/.*\.php$ {
+        deny all;
+    }
+
+{% if security.disable_xmlrpc %}
+    # Disable XML-RPC
+    location = /xmlrpc.php {
+        deny all;
+        access_log off;
+        log_not_found off;
+        return 444;
+    }
+{% endif %}
+
+    # Static files caching
+    location ~* \.(jpg|jpeg|png|gif|ico|css|js|pdf|txt)$ {
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+        access_log off;
+        log_not_found off;
+    }
+
+    # Favicon and robots.txt
+    location = /favicon.ico {
+        log_not_found off;
+        access_log off;
+        expires 1y;
+        add_header Cache-Control "public, immutable";
+    }
+
+    location = /robots.txt {
+        log_not_found off;
+        access_log off;
+    }
+
+    # WordPress uploads security
+    location ~* ^/wp-content/uploads/.*\.(php|php3|php4|php5|phtml|pl|py|jsp|asp|sh|cgi)$ {
+        deny all;
+    }
+
+    # Block access to wp-includes
+    location ~ ^/wp-includes/ {
+        location ~ ^/wp-includes/js/ {
+            # Allow JavaScript files
+        }
+        location ~ ^/wp-includes/css/ {
+            # Allow CSS files
+        }
+        location ~ ^/wp-includes/images/ {
+            # Allow image files
+        }
+        location ~ ^/wp-includes/.*\.php$ {
+            deny all;
+        }
+    }
+
+    # Block access to wp-admin for non-logged users (except admin-ajax.php)
+    location /wp-admin/ {
+        location ~ ^/wp-admin/admin-ajax\.php$ {
+            try_files $uri =404;
+            fastcgi_split_path_info ^(.+\.php)(/.+)$;
+            fastcgi_pass unix:/var/run/php-fpm/www.sock;
+            fastcgi_index index.php;
+            fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+            include fastcgi_params;
+        }
+    }
+
+    # Health check for load balancer
+    location /health {
+        access_log off;
+        return 200 "healthy\n";
+        add_header Content-Type text/plain;
+    }
+
+    # Error pages
+    error_page 404 /404.html;
+    error_page 500 502 503 504 /50x.html;
+    
+    location = /50x.html {
+        root /usr/share/nginx/html;
+    }
+}

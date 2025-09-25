@@ -1,0 +1,122 @@
+# ansible/roles/php/tasks/main.yml
+
+---
+- name: Install PHP and required extensions
+  yum:
+    name:
+      - php
+      - php-fpm
+      - php-mysql
+      - php-json
+      - php-curl
+      - php-mbstring
+      - php-xml
+      - php-zip
+      - php-gd
+      - php-imagick
+      - php-opcache
+      - php-bcmath
+      - php-intl
+      - php-soap
+    state: present
+
+- name: Configure PHP-FPM pool
+  template:
+    src: www.conf.j2
+    dest: /etc/php-fpm.d/www.conf
+    owner: root
+    group: root
+    mode: '0644'
+    backup: yes
+  notify: restart php-fpm
+
+- name: Configure PHP settings
+  lineinfile:
+    path: /etc/php.ini
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line }}"
+    backup: yes
+  loop:
+    - { regexp: '^memory_limit =', line: 'memory_limit = {{ php.memory_limit }}' }
+    - { regexp: '^upload_max_filesize =', line: 'upload_max_filesize = {{ php.upload_max_filesize }}' }
+    - { regexp: '^post_max_size =', line: 'post_max_size = {{ php.post_max_size }}' }
+    - { regexp: '^max_execution_time =', line: 'max_execution_time = {{ php.max_execution_time }}' }
+    - { regexp: '^max_input_vars =', line: 'max_input_vars = {{ php.max_input_vars }}' }
+    - { regexp: '^expose_php =', line: 'expose_php = Off' }
+    - { regexp: '^display_errors =', line: 'display_errors = Off' }
+    - { regexp: '^log_errors =', line: 'log_errors = On' }
+    - { regexp: '^error_log =', line: 'error_log = /var/log/php_errors.log' }
+    - { regexp: '^date.timezone =', line: 'date.timezone = UTC' }
+  notify: restart php-fpm
+
+- name: Configure OPcache
+  lineinfile:
+    path: /etc/php.ini
+    regexp: "{{ item.regexp }}"
+    line: "{{ item.line }}"
+    backup: yes
+  loop:
+    - { regexp: '^opcache.enable=', line: 'opcache.enable=1' }
+    - { regexp: '^opcache.enable_cli=', line: 'opcache.enable_cli=1' }
+    - { regexp: '^opcache.memory_consumption=', line: 'opcache.memory_consumption=128' }
+    - { regexp: '^opcache.interned_strings_buffer=', line: 'opcache.interned_strings_buffer=8' }
+    - { regexp: '^opcache.max_accelerated_files=', line: 'opcache.max_accelerated_files=4000' }
+    - { regexp: '^opcache.revalidate_freq=', line: 'opcache.revalidate_freq=2' }
+    - { regexp: '^opcache.fast_shutdown=', line: 'opcache.fast_shutdown=1' }
+  notify: restart php-fpm
+
+- name: Create PHP session directory
+  file:
+    path: /var/lib/php/session
+    state: directory
+    owner: nginx
+    group: nginx
+    mode: '0755'
+
+- name: Create PHP error log file
+  file:
+    path: /var/log/php_errors.log
+    state: touch
+    owner: nginx
+    group: nginx
+    mode: '0644'
+
+- name: Configure logrotate for PHP logs
+  copy:
+    content: |
+      /var/log/php_errors.log {
+          daily
+          missingok
+          rotate 52
+          compress
+          delaycompress
+          notifempty
+          create 644 nginx nginx
+          postrotate
+              /bin/kill -SIGUSR1 `cat /var/run/php-fpm/php-fpm.pid 2> /dev/null` 2> /dev/null || true
+          endscript
+      }
+    dest: /etc/logrotate.d/php
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Start and enable PHP-FPM
+  service:
+    name: php-fpm
+    state: started
+    enabled: yes
+
+- name: Install WP-CLI
+  get_url:
+    url: https://raw.githubusercontent.com/wp-cli/wp-cli/v2.8.1/phar/wp-cli.phar
+    dest: /usr/local/bin/wp
+    mode: '0755'
+    owner: root
+    group: root
+
+- name: Verify WP-CLI installation
+  command: wp --info --allow-root
+  register: wpcli_info
+  changed_when: false
+  failed_when: wpcli_info.rc != 0

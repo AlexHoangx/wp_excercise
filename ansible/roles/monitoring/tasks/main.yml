@@ -1,0 +1,163 @@
+---
+- name: Install CloudWatch agent
+  yum:
+    name: amazon-cloudwatch-agent
+    state: present
+
+- name: Create CloudWatch agent configuration
+  template:
+    src: cloudwatch-config.json.j2
+    dest: /opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+    owner: root
+    group: root
+    mode: '0644'
+  notify: restart cloudwatch-agent
+
+- name: Create log directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: nginx
+    group: nginx
+    mode: '0755'
+  loop:
+    - /var/log/nginx
+    - /var/log/php-fpm
+
+- name: Configure logrotate for application logs
+  copy:
+    content: |
+      /var/log/nginx/*.log {
+          daily
+          missingok
+          rotate 14
+          compress
+          delaycompress
+          notifempty
+          create 640 nginx nginx
+          sharedscripts
+          postrotate
+              if [ -f /var/run/nginx.pid ]; then
+                  kill -USR1 `cat /var/run/nginx.pid`
+              fi
+          endscript
+      }
+      
+      /var/log/php-fpm/*.log {
+          daily
+          missingok
+          rotate 14
+          compress
+          delaycompress
+          notifempty
+          create 640 nginx nginx
+          sharedscripts
+          postrotate
+              /bin/kill -SIGUSR1 `cat /var/run/php-fpm/php-fpm.pid 2> /dev/null` 2> /dev/null || true
+          endscript
+      }
+    dest: /etc/logrotate.d/webapp
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Start and enable CloudWatch agent
+  service:
+    name: amazon-cloudwatch-agent
+    state: started
+    enabled: yes
+
+- name: Configure CloudWatch agent
+  command: >
+    /opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl
+    -a fetch-config -m ec2
+    -c file:/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.json
+    -s
+  notify: restart cloudwatch-agent
+
+- name: Create health check script
+  copy:
+    content: |
+      #!/bin/bash
+      # Health check script for WordPress
+      
+      HEALTH_URL="http://localhost/health"
+      WP_URL="http://localhost"
+      
+      # Check Nginx
+      if ! pgrep nginx > /dev/null; then
+          echo "ERROR: Nginx is not running"
+          exit 1
+      fi
+      
+      # Check PHP-FPM
+      if ! pgrep php-fpm > /dev/null; then
+          echo "ERROR: PHP-FPM is not running"
+          exit 1
+      fi
+      
+      # Check health endpoint
+      if ! curl -f -s "$HEALTH_URL" > /dev/null; then
+          echo "ERROR: Health endpoint is not responding"
+          exit 1
+      fi
+      
+      # Check WordPress
+      if ! curl -f -s "$WP_URL" | grep -q "WordPress"; then
+          echo "WARNING: WordPress may not be properly configured"
+      fi
+      
+      echo "OK: All services are running"
+      exit 0
+    dest: /usr/local/bin/health-check.sh
+    mode: '0755'
+    owner: root
+    group: root
+
+- name: Create performance monitoring script
+  copy:
+    content: |
+      #!/bin/bash
+      # Performance monitoring script
+      
+      # Get system metrics
+      CPU_USAGE=$(top -bn1 | grep "Cpu(s)" | awk '{print $2}' | awk -F'%' '{print $1}')
+      MEMORY_USAGE=$(free | grep Mem | awk '{printf("%.2f"), $3/$2 * 100.0}')
+      DISK_USAGE=$(df -h / | awk 'NR==2 {print $5}' | sed 's/%//')
+      
+      # Get service status
+      NGINX_STATUS=$(systemctl is-active nginx)
+      PHP_FPM_STATUS=$(systemctl is-active php-fpm)
+      
+      # Log metrics to CloudWatch (using AWS CLI or custom metrics)
+      echo "$(date): CPU: ${CPU_USAGE}%, Memory: ${MEMORY_USAGE}%, Disk: ${DISK_USAGE}%"
+      echo "$(date): Nginx: ${NGINX_STATUS}, PHP-FPM: ${PHP_FPM_STATUS}"
+      
+      # Send custom metrics to CloudWatch
+      aws cloudwatch put-metric-data \
+          --namespace "{{ monitoring.cloudwatch.namespace }}" \
+          --metric-data MetricName=CPUUtilization,Value=${CPU_USAGE},Unit=Percent \
+          --region {{ ansible_ec2_placement_region }} 2>/dev/null || true
+      
+      aws cloudwatch put-metric-data \
+          --namespace "{{ monitoring.cloudwatch.namespace }}" \
+          --metric-data MetricName=MemoryUtilization,Value=${MEMORY_USAGE},Unit=Percent \
+          --region {{ ansible_ec2_placement_region }} 2>/dev/null || true
+    dest: /usr/local/bin/performance-monitor.sh
+    mode: '0755'
+    owner: root
+    group: root
+
+- name: Create performance monitoring cron job
+  cron:
+    name: "Performance Monitoring"
+    minute: "*/5"
+    job: "/usr/local/bin/performance-monitor.sh >> /var/log/performance.log 2>&1"
+    user: root
+
+- name: Create health check cron job
+  cron:
+    name: "Health Check"
+    minute: "*/2"
+    job: "/usr/local/bin/health-check.sh >> /var/log/health-check.log 2>&1"
+    user: root

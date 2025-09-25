@@ -1,0 +1,173 @@
+---
+- name: Check if WordPress is already installed
+  stat:
+    path: /var/www/html/wp-config.php
+  register: wp_config_check
+
+- name: Download WordPress
+  get_url:
+    url: "https://wordpress.org/latest.tar.gz"
+    dest: /tmp/wordpress-latest.tar.gz
+    mode: '0644'
+  when: not wp_config_check.stat.exists
+
+- name: Extract WordPress
+  unarchive:
+    src: /tmp/wordpress-latest.tar.gz
+    dest: /tmp
+    remote_src: yes
+    owner: nginx
+    group: nginx
+  when: not wp_config_check.stat.exists
+
+- name: Copy WordPress files
+  copy:
+    src: /tmp/wordpress/
+    dest: /var/www/html/
+    remote_src: yes
+    owner: nginx
+    group: nginx
+    mode: preserve
+  when: not wp_config_check.stat.exists
+
+- name: Remove WordPress archive and temp directory
+  file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/wordpress-latest.tar.gz
+    - /tmp/wordpress
+  when: not wp_config_check.stat.exists
+
+- name: Generate WordPress salts
+  uri:
+    url: https://api.wordpress.org/secret-key/1.1/salt/
+    return_content: yes
+  register: wp_salts
+  when: not wp_config_check.stat.exists
+
+- name: Create wp-config.php from template
+  template:
+    src: wp-config.php.j2
+    dest: /var/www/html/wp-config.php
+    owner: nginx
+    group: nginx
+    mode: '0644'
+  when: not wp_config_check.stat.exists
+
+- name: Set proper permissions for WordPress files
+  file:
+    path: /var/www/html
+    owner: nginx
+    group: nginx
+    mode: '0755'
+    recurse: yes
+
+- name: Set specific permissions for wp-content
+  file:
+    path: /var/www/html/wp-content
+    owner: nginx
+    group: nginx
+    mode: '0755'
+    state: directory
+
+- name: Set permissions for uploads directory
+  file:
+    path: /var/www/html/wp-content/uploads
+    owner: nginx
+    group: nginx
+    mode: '0755'
+    state: directory
+
+- name: Check if WordPress is installed (database setup)
+  uri:
+    url: "http://{{ ansible_default_ipv4.address }}/wp-admin/install.php"
+    method: GET
+    status_code: [200, 302]
+  register: wp_install_check
+  ignore_errors: yes
+
+- name: Wait for database to be ready
+  wait_for:
+    host: "{{ database.host }}"
+    port: "{{ database.port }}"
+    timeout: 60
+  when: wp_install_check is failed
+
+- name: Install WordPress via WP-CLI
+  command: >
+    wp core install
+    --url="{{ wordpress.site_url }}"
+    --title="{{ wordpress.site_title }}"
+    --admin_user="{{ wordpress.admin_user }}"
+    --admin_password="{{ wordpress.admin_password }}"
+    --admin_email="{{ wordpress.admin_email }}"
+    --allow-root
+    --path="/var/www/html"
+  args:
+    chdir: /var/www/html
+  when: wp_install_check is failed
+  become_user: root
+
+- name: Install essential WordPress plugins
+  command: >
+    wp plugin install {{ item }} --activate --allow-root --path="/var/www/html"
+  loop:
+    - wordfence
+    - wp-super-cache
+    - updraftplus
+    - yoast-seo
+  ignore_errors: yes
+  when: wp_install_check is failed
+
+- name: Configure WordPress security settings
+  command: >
+    wp config set {{ item.key }} {{ item.value }} --allow-root --path="/var/www/html"
+  loop:
+    - { key: "DISALLOW_FILE_EDIT", value: "true" }
+    - { key: "WP_DEBUG", value: "false" }
+    - { key: "WP_DEBUG_LOG", value: "false" }
+    - { key: "WP_DEBUG_DISPLAY", value: "false" }
+    - { key: "AUTOMATIC_UPDATER_DISABLED", value: "false" }
+  when: security.disable_file_editing
+
+- name: Configure WordPress for load balancer
+  lineinfile:
+    path: /var/www/html/wp-config.php
+    line: "{{ item }}"
+    insertbefore: "/* That's all, stop editing!"
+  loop:
+    - "// Load balancer configuration"
+    - "if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https') {"
+    - "    $_SERVER['HTTPS'] = 'on';"
+    - "    $_SERVER['SERVER_PORT'] = 443;"
+    - "}"
+    - ""
+    - "// Force SSL Admin if enabled"
+    - "{% if security.force_ssl_admin %}define('FORCE_SSL_ADMIN', true);{% endif %}"
+    - ""
+
+- name: Create WordPress cron job
+  cron:
+    name: "WordPress Cron"
+    minute: "*/15"
+    job: "/usr/bin/curl -s {{ wordpress.site_url }}/wp-cron.php > /dev/null 2>&1"
+    user: nginx
+
+- name: Create backup script
+  template:
+    src: backup-wordpress.sh.j2
+    dest: /usr/local/bin/backup-wordpress.sh
+    mode: '0755'
+    owner: root
+    group: root
+  when: backup.enabled
+
+- name: Create backup cron job
+  cron:
+    name: "WordPress Backup"
+    minute: "0"
+    hour: "2"
+    job: "/usr/local/bin/backup-wordpress.sh"
+    user: root
+  when: backup.enabled

@@ -1,0 +1,61 @@
+---
+project_name: wordpress-ha
+environment: prod
+
+wordpress:
+  version: latest
+  admin_user: admin
+  admin_password: "{{ vault_wp_admin_password | default('ChangeMePlease123!') }}"
+  admin_email: admin@example.com
+  site_title: "WordPress HA Site"
+  site_url: "http://{{ ansible_default_ipv4.address }}"
+
+database:
+  host: "{{ vault_db_host | default('localhost') }}"
+  name: "{{ vault_db_name | default('wordpress') }}"
+  user: "{{ vault_db_user | default('wpuser') }}"
+  password: "{{ vault_db_password | default('password') }}"
+  port: 3306
+
+php:
+  version: "7.4"
+  memory_limit: "256M"
+  upload_max_filesize: "64M"
+  post_max_size: "64M"
+  max_execution_time: 300
+  max_input_vars: 3000
+
+nginx:
+  worker_processes: auto
+  worker_connections: 1024
+  client_max_body_size: "64M"
+  keepalive_timeout: 65
+
+efs:
+  mount_point: /var/www/html
+  file_system_id: "{{ vault_efs_id | default('') }}"
+
+ssl:
+  enabled: false
+  cert_path: /etc/ssl/certs/wordpress.crt
+  key_path: /etc/ssl/private/wordpress.key
+
+monitoring:
+  cloudwatch:
+    enabled: true
+    namespace: "{{ project_name }}/{{ environment }}"
+    log_groups:
+      - "{{ project_name }}-{{ environment }}-nginx-access"
+      - "{{ project_name }}-{{ environment }}-nginx-error"
+      - "{{ project_name }}-{{ environment }}-php-fpm"
+
+security:
+  disable_xmlrpc: true
+  hide_wp_version: true
+  disable_file_editing: true
+  force_ssl_admin: "{{ ssl.enabled }}"
+
+backup:
+  enabled: true
+  s3_bucket: "{{ project_name }}-{{ environment }}-backups"
+  retention_days: 30

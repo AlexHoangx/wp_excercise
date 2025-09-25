@@ -1,0 +1,103 @@
+---
+- name: Update all packages
+  yum:
+    name: "*"
+    state: latest
+    update_cache: yes
+  when: ansible_os_family == "RedHat"
+
+- name: Install essential packages
+  yum:
+    name:
+      - wget
+      - curl
+      - unzip
+      - git
+      - htop
+      - vim
+      - amazon-efs-utils
+      - nfs-utils
+    state: present
+
+- name: Set timezone
+  timezone:
+    name: UTC
+
+- name: Configure NTP
+  service:
+    name: chronyd
+    state: started
+    enabled: yes
+
+- name: Create wordpress user
+  user:
+    name: wordpress
+    system: yes
+    shell: /sbin/nologin
+    home: /var/www
+    createhome: no
+
+- name: Create web directory
+  file:
+    path: /var/www/html
+    state: directory
+    owner: nginx
+    group: nginx
+    mode: '0755'
+
+- name: Mount EFS if configured
+  mount:
+    path: "{{ efs.mount_point }}"
+    src: "{{ efs.file_system_id }}.efs.{{ ansible_ec2_placement_region }}.amazonaws.com:/"
+    fstype: nfs4
+    opts: "nfsvers=4.1,rsize=1048576,wsize=1048576,hard,intr,timeo=600,retrans=2"
+    state: mounted
+  when: efs.file_system_id != ""
+
+- name: Set proper permissions on web directory
+  file:
+    path: "{{ efs.mount_point }}"
+    owner: nginx
+    group: nginx
+    mode: '0755'
+    recurse: yes
+  when: efs.file_system_id != ""
+
+- name: Configure system limits
+  pam_limits:
+    domain: "*"
+    limit_type: "{{ item.type }}"
+    limit_item: "{{ item.item }}"
+    value: "{{ item.value }}"
+  loop:
+    - { type: "soft", item: "nofile", value: "65536" }
+    - { type: "hard", item: "nofile", value: "65536" }
+    - { type: "soft", item: "nproc", value: "32768" }
+    - { type: "hard", item: "nproc", value: "32768" }
+
+- name: Configure sysctl parameters
+  sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    state: present
+    reload: yes
+  loop:
+    - { name: "net.core.somaxconn", value: "65535" }
+    - { name: "net.ipv4.tcp_max_syn_backlog", value: "65535" }
+    - { name: "net.core.netdev_max_backlog", value: "5000" }
+
+- name: Install CloudWatch agent
+  yum:
+    name: amazon-cloudwatch-agent
+    state: present
+
+- name: Create log directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: nginx
+    group: nginx
+    mode: '0755'
+  loop:
+    - /var/log/nginx
+    - /var/log/php-fpm
